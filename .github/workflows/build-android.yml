@@ -1,0 +1,154 @@
+name: Build Android AAB (Google Play)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths-ignore:
+      - '**/*.md'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'App version name (defaults to package.json version, e.g. 1.0.0)'
+        required: false
+        default: ''
+      version_code:
+        description: 'Android integer versionCode (defaults to GitHub run_number)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-aab-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android-aab:
+    name: Build Signed Android App Bundle (.aab)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Build web & server bundles
+        env:
+          VITE_API_URL: ${{ secrets.VITE_API_URL }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: npm run build
+
+      - name: Prepare & sync Capacitor Android project
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Configure Android icon, orientation, and versioning
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const versionName = (process.env.INPUT_VERSION_NAME || pkg.version || "1.0.0").replace(/[^0-9A-Za-z._-]/g, "");
+            const rawCode = parseInt(process.env.INPUT_VERSION_CODE || process.env.RUN_NUMBER || "1", 10);
+            const versionCode = Number.isFinite(rawCode) && rawCode > 0 ? rawCode : 1;
+
+            const gradlePath = "android/app/build.gradle";
+            if (fs.existsSync(gradlePath)) {
+              let gradle = fs.readFileSync(gradlePath, "utf8");
+              gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
+              gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
+              fs.writeFileSync(gradlePath, gradle, "utf8");
+              console.log(`Configured Android versionName=${versionName}, versionCode=${versionCode}`);
+            }
+
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            if (fs.existsSync(manifestPath)) {
+              let manifest = fs.readFileSync(manifestPath, "utf8");
+              if (!manifest.includes("android:screenOrientation")) {
+                manifest = manifest.replace(
+                  /<activity([^>]*android:name="[^"]*MainActivity")/,
+                  `<activity$1 android:screenOrientation="portrait"`
+                );
+                fs.writeFileSync(manifestPath, manifest, "utf8");
+              }
+            }
+          '
+
+      - name: Build Android App Bundle (.aab)
+        id: gradle_build
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x android/gradlew
+          mkdir -p build-artifacts
+
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Signing credentials detected — building signed Release AAB..."
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$RUNNER_TEMP/release.keystore"
+
+            cd android
+            ./gradlew bundleRelease --no-daemon \
+              -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.keystore" \
+              -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
+            cd ..
+
+            cp android/app/build/outputs/bundle/release/app-release.aab build-artifacts/molook-alaamaq-signed.aab
+            echo "artifact_name=android-aab-signed" >> "$GITHUB_OUTPUT"
+            echo "### ✅ Signed Android AAB Built Successfully" >> "$GITHUB_STEP_SUMMARY"
+            echo "Ready for upload to **Google Play Console** (\`molook-alaamaq-signed.aab\`)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) are not fully set. Building unsigned Release AAB."
+            cd android
+            ./gradlew bundleRelease --no-daemon
+            cd ..
+
+            cp android/app/build/outputs/bundle/release/app-release.aab build-artifacts/molook-alaamaq-unsigned.aab
+            echo "artifact_name=android-aab-unsigned" >> "$GITHUB_OUTPUT"
+            echo "### ⚠️ Unsigned Android AAB Built" >> "$GITHUB_STEP_SUMMARY"
+            echo "Add \`KEYSTORE_BASE64\`, \`KEYSTORE_PASSWORD\`, \`KEY_ALIAS\`, and \`KEY_PASSWORD\` in **GitHub Repository Secrets** to generate a Google Play signed AAB." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Clean up temporary signing keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
+
+      - name: Upload Android AAB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.gradle_build.outputs.artifact_name }}
+          path: build-artifacts/*.aab
+          if-no-files-found: error
+          retention-days: 14

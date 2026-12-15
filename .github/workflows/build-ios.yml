@@ -1,0 +1,221 @@
+name: Build iOS IPA (Apple App Store)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths-ignore:
+      - '**/*.md'
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: 'iOS CFBundleVersion build number (defaults to GitHub run_number)'
+        required: false
+        default: ''
+      export_method:
+        description: 'Xcode export method (app-store-connect, ad-hoc, or development)'
+        required: false
+        default: 'app-store-connect'
+        type: choice
+        options:
+          - app-store-connect
+          - ad-hoc
+          - development
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios-ipa:
+    name: Build & Archive iOS App (.ipa)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Build web & server bundles
+        env:
+          VITE_API_URL: ${{ secrets.VITE_API_URL }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: npm run build
+
+      - name: Prepare & sync Capacitor iOS project
+        run: |
+          if [ ! -d "ios" ]; then
+            npx cap add ios
+          fi
+          npx cap sync ios
+
+      - name: Configure iOS icon, version, and portrait orientation
+        env:
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          APP_VERSION=$(node -p "require('./package.json').version || '1.0.0'")
+          BUILD_NUM="${INPUT_BUILD_NUMBER:-$RUN_NUMBER}"
+          PLIST="ios/App/App/Info.plist"
+
+          if [ -f "$PLIST" ]; then
+            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$PLIST" || \
+              /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $APP_VERSION" "$PLIST"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUM" "$PLIST" || \
+              /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $BUILD_NUM" "$PLIST"
+
+            # Lock iPhone orientation to Portrait for consistent game layout
+            /usr/libexec/PlistBuddy -c "Delete :UISupportedInterfaceOrientations" "$PLIST" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations array" "$PLIST"
+            /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:0 string UIInterfaceOrientationPortrait" "$PLIST"
+          fi
+
+          ICON_DIR="ios/App/App/Assets.xcassets/AppIcon.appiconset"
+          if [ -f "public/icon-1024.png" ] && [ -d "$ICON_DIR" ]; then
+            cp public/icon-1024.png "$ICON_DIR/AppIcon-512@2x.png"
+          fi
+
+      - name: Import Apple Signing Certificate & Provisioning Profile
+        id: apple_signing
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$APPLE_CERT_P12_BASE64" ] && [ -n "$APPLE_CERT_PASSWORD" ] && [ -n "$APPLE_PROVISIONING_PROFILE_BASE64" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+            KEYCHAIN_PASS="$(openssl rand -hex 24)"
+            CERT_PATH="$RUNNER_TEMP/distribution.p12"
+            PROFILE_PATH="$RUNNER_TEMP/profile.mobileprovision"
+
+            printf '%s' "$APPLE_CERT_P12_BASE64" | tr -d '\n\r ' | base64 --decode > "$CERT_PATH"
+            printf '%s' "$APPLE_PROVISIONING_PROFILE_BASE64" | tr -d '\n\r ' | base64 --decode > "$PROFILE_PATH"
+
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+            PROFILE_PLIST="$RUNNER_TEMP/profile.plist"
+            security cms -D -i "$PROFILE_PATH" > "$PROFILE_PLIST"
+            PROFILE_UUID=$(/usr/libexec/PlistBuddy -c "Print :UUID" "$PROFILE_PLIST")
+            PROFILE_NAME=$(/usr/libexec/PlistBuddy -c "Print :Name" "$PROFILE_PLIST")
+
+            mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+            cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "profile_uuid=$PROFILE_UUID" >> "$GITHUB_OUTPUT"
+            echo "profile_name=$PROFILE_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Apple signing secrets are not fully configured. Running unsigned Xcode archive verification."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Archive & Export iOS Build
+        id: xcode_build
+        env:
+          IS_SIGNED: ${{ steps.apple_signing.outputs.signed }}
+          PROFILE_UUID: ${{ steps.apple_signing.outputs.profile_uuid }}
+          PROFILE_NAME: ${{ steps.apple_signing.outputs.profile_name }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          EXPORT_METHOD: ${{ inputs.export_method || 'app-store-connect' }}
+        run: |
+          mkdir -p build-artifacts
+          ARCHIVE_PATH="$RUNNER_TEMP/App.xcarchive"
+          EXPORT_PATH="$RUNNER_TEMP/ipa-export"
+
+          if [ -d "ios/App/App.xcworkspace" ]; then
+            TARGET_ARGS=(-workspace ios/App/App.xcworkspace)
+          else
+            TARGET_ARGS=(-project ios/App/App.xcodeproj)
+          fi
+
+          if [ "$IS_SIGNED" = "true" ]; then
+            xcodebuild "${TARGET_ARGS[@]}" \
+              -scheme App \
+              -configuration Release \
+              -destination "generic/platform=iOS" \
+              -archivePath "$ARCHIVE_PATH" \
+              DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+              CODE_SIGN_STYLE=Manual \
+              PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+              CODE_SIGN_IDENTITY="Apple Distribution" \
+              clean archive
+
+            EXPORT_PLIST="$RUNNER_TEMP/ExportOptions.plist"
+            rm -f "$EXPORT_PLIST"
+            /usr/libexec/PlistBuddy -c "Add :method string $EXPORT_METHOD" "$EXPORT_PLIST"
+            /usr/libexec/PlistBuddy -c "Add :signingStyle string manual" "$EXPORT_PLIST"
+            /usr/libexec/PlistBuddy -c "Add :teamID string $APPLE_TEAM_ID" "$EXPORT_PLIST"
+            /usr/libexec/PlistBuddy -c "Add :provisioningProfiles dict" "$EXPORT_PLIST"
+            /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:com.molookalaamaq.game string $PROFILE_NAME" "$EXPORT_PLIST"
+            /usr/libexec/PlistBuddy -c "Add :stripSwiftSymbols bool true" "$EXPORT_PLIST"
+            /usr/libexec/PlistBuddy -c "Add :uploadSymbols bool true" "$EXPORT_PLIST"
+
+            xcodebuild -exportArchive \
+              -archivePath "$ARCHIVE_PATH" \
+              -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+              -exportPath "$EXPORT_PATH"
+
+            cp "$EXPORT_PATH"/*.ipa build-artifacts/molook-alaamaq.ipa
+            echo "artifact_name=ios-ipa-signed" >> "$GITHUB_OUTPUT"
+            echo "artifact_path=build-artifacts/*.ipa" >> "$GITHUB_OUTPUT"
+            echo "### ✅ Signed iOS IPA Built Successfully" >> "$GITHUB_STEP_SUMMARY"
+            echo "Ready for upload to **App Store Connect** / **TestFlight** (\`molook-alaamaq.ipa\`)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            xcodebuild "${TARGET_ARGS[@]}" \
+              -scheme App \
+              -configuration Release \
+              -destination "generic/platform=iOS" \
+              -archivePath "$ARCHIVE_PATH" \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              clean archive
+
+            tar -czf build-artifacts/molook-alaamaq-unsigned.xcarchive.tar.gz -C "$RUNNER_TEMP" App.xcarchive
+            echo "artifact_name=ios-xcarchive-unsigned" >> "$GITHUB_OUTPUT"
+            echo "artifact_path=build-artifacts/*.tar.gz" >> "$GITHUB_OUTPUT"
+            echo "### ⚠️ Unsigned iOS Archive Built" >> "$GITHUB_STEP_SUMMARY"
+            echo "Add \`APPLE_CERT_P12_BASE64\`, \`APPLE_CERT_PASSWORD\`, \`APPLE_PROVISIONING_PROFILE_BASE64\`, and \`APPLE_TEAM_ID\` in **GitHub Repository Secrets** to generate a signed \`.ipa\`." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Clean up temporary keychain and Apple signing files
+        if: always()
+        env:
+          PROFILE_UUID: ${{ steps.apple_signing.outputs.profile_uuid }}
+        run: |
+          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/distribution.p12" "$RUNNER_TEMP/profile.mobileprovision" "$RUNNER_TEMP/profile.plist" "$RUNNER_TEMP/ExportOptions.plist"
+          if [ -n "$PROFILE_UUID" ]; then
+            rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+          fi
+
+      - name: Upload iOS Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.xcode_build.outputs.artifact_name }}
+          path: ${{ steps.xcode_build.outputs.artifact_path }}
+          if-no-files-found: error
+          retention-days: 14

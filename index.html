@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="ar" dir="rtl" class="notranslate">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- تفعيل وضع مصمم الكمبيوتر الدائم مع قفل التكبير والتصغير لمنع التحريك المشوه + إزاحة المحتوى فوق لوحة المفاتيح -->
+    <meta name="viewport" id="game-viewport" content="width=1024, initial-scale=0.38, minimum-scale=0.38, maximum-scale=0.38, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="google" content="notranslate" />
+    <meta name="theme-color" content="#0b1329" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="ملوك الأعماق" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <title>ملوك الأعماق</title>
+    <meta name="description" content="لعبة ملوك الأعماق - مغامرات القراصنة والحروب البحرية الاستراتيجية مع نظام أمان متقدم ومنع تعدد الجلسات" />
+    <meta property="og:title" content="ملوك الأعماق" />
+    <meta property="og:description" content="لعبة ملوك الأعماق - مغامرات القراصنة والحروب البحرية الاستراتيجية مع نظام أمان متقدم ومنع تعدد الجلسات" />
+
+    <script>
+      // فرض وتثبيت وضع مصمم الكمبيوتر (Desktop Site) تلقائياً مع قفل التكبير/التصغير (Disable Pinch/Double-tap Zoom)
+      (function() {
+        function enforceDesktopSite() {
+          var meta = document.getElementById('game-viewport') || document.querySelector('meta[name="viewport"]');
+          if (!meta) {
+            meta = document.createElement('meta');
+            meta.id = 'game-viewport';
+            meta.name = 'viewport';
+            document.head.appendChild(meta);
+          }
+
+          var desktopWidth = 1024;
+          var physicalWidth = window.screen ? window.screen.width : window.innerWidth;
+          if (window.innerWidth && window.innerWidth > 0 && window.innerWidth < physicalWidth) {
+            physicalWidth = window.innerWidth;
+          }
+
+          var nextContent;
+          if (physicalWidth < desktopWidth) {
+            var scale = Math.floor((physicalWidth / desktopWidth) * 10000) / 10000;
+            // تثبيت المقياس تماماً (minimum-scale = maximum-scale = scale) لمنع أي تكبير أو تصغير مع دعم رفع المحتوى فوق لوحة المفاتيح
+            nextContent = 'width=' + desktopWidth + ', initial-scale=' + scale + ', minimum-scale=' + scale + ', maximum-scale=' + scale + ', user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content';
+          } else {
+            nextContent = 'width=' + desktopWidth + ', initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content';
+          }
+          if (meta.getAttribute('content') !== nextContent) {
+            meta.setAttribute('content', nextContent);
+          }
+          if (window.scrollX !== 0) {
+            window.scrollTo(0, window.scrollY || 0);
+          }
+        }
+
+        enforceDesktopSite();
+        window.addEventListener('resize', enforceDesktopSite);
+        window.addEventListener('scroll', function() {
+          if (window.scrollX !== 0) {
+            window.scrollTo(0, window.scrollY || 0);
+          }
+        }, { passive: true });
+        window.addEventListener('orientationchange', function() {
+          setTimeout(enforceDesktopSite, 100);
+        });
+
+        // منع التكبير والتصغير بإصبعين (Pinch-to-zoom) كلياً
+        window.addEventListener('touchstart', function(e) {
+          if (e.touches && e.touches.length > 1) {
+            e.preventDefault();
+          }
+        }, { passive: false });
+
+        window.addEventListener('touchmove', function(e) {
+          if (e.touches && e.touches.length > 1) {
+            e.preventDefault();
+          }
+        }, { passive: false });
+
+        // منع إيماءات التكبير الخاصة بـ WebKit / iOS
+        window.addEventListener('gesturestart', function(e) {
+          e.preventDefault();
+        }, { passive: false });
+        window.addEventListener('gesturechange', function(e) {
+          e.preventDefault();
+        }, { passive: false });
+        window.addEventListener('gestureend', function(e) {
+          e.preventDefault();
+        }, { passive: false });
+
+        // منع النقر المزدوج للتكبير (Double-tap to zoom)
+        var lastTouchEnd = 0;
+        window.addEventListener('touchend', function(e) {
+          var now = Date.now();
+          if (now - lastTouchEnd <= 300) {
+            e.preventDefault();
+          }
+          lastTouchEnd = now;
+        }, { passive: false });
+      })();
+    </script>
+
+    <!-- Preload critical local game assets -->
+    <link rel="preload" href="/backgrounds/harbor_main.webp" as="image" type="image/webp" />
+
+    <style>
+      html, body, #root {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        min-width: 1024px;
+        max-width: 100%;
+        height: 100%;
+        overflow: hidden;
+        overflow-x: hidden;
+        overscroll-behavior: none;
+        overscroll-behavior-x: none;
+        touch-action: pan-y;
+        -webkit-user-select: none;
+        user-select: none;
+        background-color: #0b1329;
+        color: #ffffff;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        font-size: 19px;
+      }
+      .initial-loader {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        height: 100%;
+        width: 100%;
+        background: radial-gradient(circle at center, #1e293b 0%, #0b1329 100%);
+        gap: 16px;
+      }
+      .initial-spinner {
+        width: 48px;
+        height: 48px;
+        border: 4px solid rgba(56, 189, 248, 0.2);
+        border-top-color: #38bdf8;
+        border-radius: 50%;
+        animation: spin 1s infinite linear;
+      }
+      @keyframes spin {
+        0% { transform: rotate(0deg); }
+        100% { transform: rotate(360deg); }
+      }
+    </style>
+    <script>
+      window.__appLoaded = false;
+      // Global function to purge caches and force reload
+      window.clearCacheAndReload = function() {
+        console.log('[RELOAD] Clearing caches...');
+        try {
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.getRegistrations().then(function(regs) {
+              regs.forEach(function(r) { r.unregister(); });
+            });
+          }
+          if ('caches' in window) {
+            caches.keys().then(function(names) {
+              names.forEach(function(name) { caches.delete(name); });
+            });
+          }
+          sessionStorage.clear();
+        } catch(err) {
+          console.warn('Error clearing caches:', err);
+        }
+        setTimeout(function() {
+          window.location.reload();
+        }, 150);
+      };
+      window.addEventListener('error', function(e) {
+        var msg = e.message || '';
+        if (msg.indexOf('WebSocket') !== -1 || msg.indexOf('ws://') !== -1 || msg.indexOf('wss://') !== -1 || msg.indexOf('closed without opened') !== -1) {
+          e.preventDefault();
+          return;
+        }
+        if (msg === 'Script error.' && (!e.filename || e.lineno === 0)) {
+          e.preventDefault();
+          return;
+        }
+        console.error('[CRITICAL APPLICATION ERROR]', e);
+      });
+      window.addEventListener('unhandledrejection', function(e) {
+        var reasonMsg = e.reason ? (e.reason.message || String(e.reason)) : '';
+        if (reasonMsg.indexOf('WebSocket') !== -1 || reasonMsg.indexOf('ws://') !== -1 || reasonMsg.indexOf('wss://') !== -1 || reasonMsg.indexOf('closed without opened') !== -1) {
+          e.preventDefault();
+          return;
+        }
+        console.error('[UNHANDLED PROMISE REJECTION]', e.reason);
+      });
+    </script>
+  </head>
+  <body>
+    <div id="root">
+      <div class="initial-loader" id="initial-loader-wrapper">
+        <div style="font-size: 40px; filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.5));">⚓</div>
+        <div class="initial-spinner"></div>
+        <div id="initial-loader-msg" style="font-size: 17px; color: #38bdf8; font-weight: bold; margin-top: 8px; text-shadow: 0 0 8px rgba(56, 189, 248, 0.4);">جاري تحميل لعبة ملوك الأعماق...</div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

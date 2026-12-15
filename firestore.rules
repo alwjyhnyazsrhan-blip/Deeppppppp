@@ -1,0 +1,73 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ==========================================
+    // --- الدوال المساعدة للتأكد من الأمان ---
+    // ==========================================
+    
+    // التحقق من تسجيل الدخول
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // التحقق من أن المستخدم هو صاحب الحساب نفسه
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // ==========================================
+    // --- قواعد المجموعات والبيانات ---
+    // ==========================================
+
+    // 1. ملفات المستخدمين (User Profiles)
+    // - القراءة: مسموحة لجميع المسجلين (لعرض قوائم المتصدرين والميناء)
+    // - الكتابة والتعديل والحذف: مسموحة حصراً لصاحب الحساب نفسه
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isOwner(userId);
+    }
+
+    // 2. الشات العام (Global Chat)
+    // - القراءة: للمسجلين
+    // - الإنشاء: بشرط أن يكون senderId في الرسالة مطابقاً لمعرف اللاعب المسجل
+    // - التعديل والحذف: فقط لصاحب الرسالة نفسه
+    match /chats/{messageId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() 
+                    && request.resource.data.senderId == request.auth.uid;
+      allow update, delete: if isSignedIn() 
+                            && resource.data.senderId == request.auth.uid;
+    }
+
+    // 3. نظام طلبات الصداقة (Friend Requests)
+    // - القراءة والتعديل: فقط للمرسل أو المستلم
+    // - الإنشاء: بشرط أن يضع المرسل معرّفه الحقيقي في senderId
+    match /friendRequests/{requestId} {
+      allow read, update, delete: if isSignedIn() 
+                                  && (resource.data.senderId == request.auth.uid || resource.data.receiverId == request.auth.uid);
+      allow create: if isSignedIn() 
+                    && request.resource.data.senderId == request.auth.uid;
+    }
+
+    // 4. أحداث الميناء والهجوم (PvP Harbor Events)
+    // - القراءة: مسموحة لجميع المسجلين
+    // - الإنشاء: المهاجم فقط هو من ينشئ الحدث برقم معرّفه في attackerId
+    // - التعديل والحذف: للمهاجم أو المدافع المعنيين بالحدث فقط
+    match /harborEvents/{eventId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() 
+                    && request.resource.data.attackerId == request.auth.uid;
+      allow update, delete: if isSignedIn() 
+                            && (resource.data.attackerId == request.auth.uid || resource.data.defenderId == request.auth.uid);
+    }
+
+    // ==========================================
+    // --- شبكة الأمان الشاملة (Global Safeguard) ---
+    // ==========================================
+    // إغلاق تام لأي مسار أو مجلد لم يتم ذكره أعلاه
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
